@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -50,7 +51,7 @@ def compilation_enabled(env: Mapping[str, str] | None = None) -> bool:
     return env.get(_ENV_VAR, "").strip().lower() in _TRUTHY
 
 
-def discover_augmented(base) -> list[Path]:
+def discover_augmented(base, root=None) -> list[Path]:
     """Return every ``.py`` under *base* carrying the augmented pragma.
 
     Eligibility is per file (the pragma) -- never a central manifest. Variant
@@ -58,20 +59,26 @@ def discover_augmented(base) -> list[Path]:
     scratch dirs are skipped, as is anything under a dot-prefixed path
     component (``.worktrees``, ``.pixi``, ``.git``, ``.mypy_cache``, ...).
 
-    Files whose path relative to *base* is not importable (a component that is
+    Skip and identifier rules apply to the FULL path relative to *root*
+    (default: *base*), so an explicit scan of ``root/__pure_python__`` or
+    ``root/.git`` is skipped just like an implicit one. *base* must lie inside
+    *root*.
+
+    Files whose path relative to *root* is not importable (a component that is
     not a Python identifier, e.g. ``my-dir/mod.py``) cannot be built as a
-    module, so they are skipped with a debug log rather than handed to Cython.
+    module, so they are skipped with a warning rather than handed to Cython.
     """
     base = Path(base)
+    root = base if root is None else Path(root)
     if not base.exists():
         return []
     out: list[Path] = []
     for py in sorted(base.rglob("*.py")):
-        parts = py.relative_to(base).with_suffix("").parts
+        parts = py.relative_to(root).with_suffix("").parts
         if _SKIP_DIRS & set(parts) or any(p.startswith(".") for p in parts):
             continue
         if not all(p.isidentifier() for p in parts):
-            _log.debug("skipping %s: path is not a valid module name", py)
+            _log.warning("skipping %s: path is not a valid module name", py)
             continue
         if is_augmented(py):
             out.append(py)
@@ -81,32 +88,28 @@ def discover_augmented(base) -> list[Path]:
 def _module_name(py: Path, root: Path) -> str:
     parts = py.relative_to(root).with_suffix("").parts
     if not all(p.isidentifier() for p in parts):
-        # Backstop: discovery filters these, but a ``paths`` entry that is
-        # itself not an identifier (e.g. ``my-src``) still reaches here.
+        # Backstop: discovery filters these, but a direct caller may not.
         raise ValueError(
             f"{py} cannot be compiled: {'/'.join(parts)!r} is not a valid "
             "dotted module path relative to the project root"
         )
+    if parts[-1] == "__init__":
+        # A package initializer is the module named after its package.
+        parts = parts[:-1]
+        if not parts:
+            raise ValueError(f"{py} cannot be compiled: a top-level __init__.py has no module name")
     return ".".join(parts)
 
 
+def _ext_suffix() -> str:
+    return sysconfig.get_config_var("EXT_SUFFIX") or (".pyd" if sys.platform == "win32" else ".so")
+
+
 def _find_artifact(py: Path) -> Path | None:
-    # An in-place build drops ``<stem>.<abi>.so`` (or ``.pyd``) next to the source.
-    for pattern in (f"{py.stem}.*.so", f"{py.stem}.*.pyd"):
-        matches = sorted(py.parent.glob(pattern))
-        if matches:
-            return matches[-1]
-    return None
-
-
-def _outputs_of(py: Path) -> set[Path]:
-    """Every file a build of *py* may leave beside it (.so/.pyd/.c)."""
-    found = set(py.parent.glob(f"{py.stem}.*.so"))
-    found.update(py.parent.glob(f"{py.stem}.*.pyd"))
-    c_file = py.with_suffix(".c")
-    if c_file.exists():
-        found.add(c_file)
-    return found
+    # Exact match on this interpreter's EXT_SUFFIX: an extension left over from
+    # another ABI/platform is never reported as the artifact of this build.
+    candidate = py.parent / f"{py.stem}{_ext_suffix()}"
+    return candidate if candidate.is_file() else None
 
 
 def _unique(paths: Sequence[Path]) -> list[Path]:
@@ -114,36 +117,94 @@ def _unique(paths: Sequence[Path]) -> list[Path]:
     return [p for p in paths if not (p in seen or seen.add(p))]  # type: ignore[func-returns-value]
 
 
-def compile_targets(targets: Sequence[Path], root: Path) -> list[Path]:
-    """Cythonize and build *targets* in place; return one artifact per target.
+def _stage_sources(targets: Sequence[Path], root: Path, stage: Path) -> None:
+    """Copy targets (plus sibling .pxd and package ``__init__`` files) to *stage*."""
+    for py in targets:
+        rel = py.relative_to(root)
+        wanted = [rel, rel.with_suffix(".pxd")]
+        for parent in rel.parents:
+            if parent != Path("."):
+                wanted += [parent / "__init__.py", parent / "__init__.pxd"]
+        for item in wanted:
+            src, dest = root / item, stage / item
+            if src.is_file() and not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dest)  # follows symlinks: copies contents
 
-    On any failure, artifacts (.so/.pyd/.c) created during this run are removed
-    and :class:`CompileError` is raised. Pre-existing files are never removed.
+
+def _install(pairs: Sequence[tuple[Path, Path]]) -> None:
+    """Copy each ``(built, dest)`` pair into place via same-directory temp + replace.
+
+    ``os.replace`` swaps the directory entry, so a symlink at *dest* is replaced
+    itself and the file it points to is never written through.
     """
-    root = Path(root)
-    names = {py: _module_name(py, root) for py in targets}  # ValueError on bad names
-    before = {py: _outputs_of(py) for py in targets}
-    build_tmp = tempfile.mkdtemp(prefix="hb-cython-build-")
+    tmps: list[Path] = []
     try:
-        _build(names, build_tmp)
+        for built, dest in pairs:
+            fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".hbtmp")
+            os.close(fd)
+            tmp = Path(name)
+            tmps.append(tmp)
+            shutil.copyfile(built, tmp)
+            shutil.copymode(built, tmp)
+        for (_built, dest), tmp in zip(pairs, tmps, strict=True):
+            os.replace(tmp, dest)
+    finally:
+        for tmp in tmps:
+            tmp.unlink(missing_ok=True)
+
+
+def compile_targets(targets: Sequence[Path], root: Path) -> list[Path]:
+    """Cythonize and build *targets*; return one artifact per target.
+
+    All generated output (``.c``, objects, extension) is produced in a private
+    temporary directory. Only after every target built successfully are the
+    ``.c`` and extension files moved next to their sources (atomic replace per
+    file). On any failure -- including ``KeyboardInterrupt`` -- the source tree
+    is left exactly as it was; :class:`CompileError` is raised for build errors.
+
+    Two concurrent runs on the same tree are not supported.
+    """
+    root = Path(root).resolve()
+    targets = [Path(t).resolve() for t in targets]
+    names = {py: _module_name(py, root) for py in targets}  # ValueError on bad names
+    suffix = _ext_suffix()
+    work = Path(tempfile.mkdtemp(prefix="hb-cython-build-"))
+    try:
+        stage, build_lib, build_tmp = work / "src", work / "lib", work / "tmp"
+        for d in (stage, build_lib, build_tmp):
+            d.mkdir()
+        _stage_sources(targets, root, stage)
+        try:
+            _build(
+                {stage / py.relative_to(root): names[py] for py in targets}, build_lib, build_tmp
+            )
+        except CompileError:
+            raise
+        except (Exception, SystemExit) as exc:
+            raise CompileError(f"compilation failed: {exc}") from exc
+
+        pairs: list[tuple[Path, Path]] = []
         artifacts: list[Path] = []
         for py in targets:
-            so = _find_artifact(py)
-            if so is None:
-                raise CompileError(f"no compiled artifact was produced for {py.relative_to(root)}")
-            artifacts.append(so)
+            rel = py.relative_to(root)
+            built_so = build_lib / (names[py].replace(".", os.sep) + suffix)
+            built_c = (stage / rel).with_suffix(".c")
+            if not built_so.is_file() or not built_c.is_file():
+                raise CompileError(f"no compiled artifact was produced for {rel}")
+            dest_so = py.parent / f"{py.stem}{suffix}"
+            pairs += [(built_c, py.with_suffix(".c")), (built_so, dest_so)]
+            artifacts.append(dest_so)
+        try:
+            _install(pairs)
+        except OSError as exc:
+            raise CompileError(f"could not install build outputs: {exc}") from exc
         return artifacts
-    except CompileError:
-        _cleanup(targets, before)
-        raise
-    except (Exception, SystemExit) as exc:
-        _cleanup(targets, before)
-        raise CompileError(f"compilation failed: {exc}") from exc
     finally:
-        shutil.rmtree(build_tmp, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
-def _build(names: Mapping[Path, str], build_tmp: str) -> None:
+def _build(names: Mapping[Path, str], build_lib: Path, build_tmp: Path) -> None:
     # Deferred imports: required only when compiling, so discovery and the
     # hook's OFF path never need Cython/setuptools/a C compiler.
     import numpy
@@ -175,31 +236,38 @@ def _build(names: Mapping[Path, str], build_tmp: str) -> None:
 
     dist = Distribution({"ext_modules": ext_modules})
     cmd = _build_ext(dist)
-    cmd.inplace = True
+    cmd.inplace = False
     cmd.ensure_finalized()
-    cmd.build_temp = build_tmp
+    cmd.build_lib = str(build_lib)
+    cmd.build_temp = str(build_tmp)
     cmd.run()
 
 
-def _cleanup(targets: Sequence[Path], before: Mapping[Path, set[Path]]) -> None:
-    for py in targets:
-        for created in _outputs_of(py) - before[py]:
-            created.unlink(missing_ok=True)
-
-
 def compile_augmented(
-    root: Path, paths: Sequence[str] | None, *, dry_run: bool = False
+    root: Path, paths: Sequence[str] | None = None, *, dry_run: bool = False
 ) -> list[Path]:
     """Discover and compile augmented modules under *paths* (relative to *root*).
 
     *paths* defaults to the root itself. Returns the artifact paths; with
     ``dry_run`` nothing is built and the source files that would be compiled are
-    returned instead. Raises :class:`CompileError` on failure.
+    returned instead. Raises :class:`CompileError` on build failure and
+    :class:`ValueError` (a usage error) when a path does not exist or lies
+    outside *root*; all paths are validated before anything is built. Modules
+    whose path is not a valid dotted name are skipped with a warning and never
+    block the valid ones. Two concurrent runs on the same tree are unsupported.
     """
-    root = Path(root)
-    targets: list[Path] = []
+    root = Path(root).resolve()
+    bases: list[Path] = []
     for rel in paths or ["."]:
-        targets.extend(discover_augmented(root / rel))
+        base = (root / rel).resolve()
+        if not base.is_relative_to(root):
+            raise ValueError(f"--paths entry {str(rel)!r} is outside the root {root}")
+        if not base.exists():
+            raise ValueError(f"--paths entry {str(rel)!r} does not exist under {root}")
+        bases.append(base)
+    targets: list[Path] = []
+    for base in bases:
+        targets.extend(discover_augmented(base, root))
     targets = _unique(targets)
     if dry_run or not targets:
         return targets

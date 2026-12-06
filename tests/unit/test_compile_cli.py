@@ -29,6 +29,28 @@ def consumer(tmp_path):
     return tmp_path
 
 
+def _bad_pkg(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "bad.py").write_text("# cython: augmented_pure_python=True\ndef f(:\n    return 1\n")
+    return pkg
+
+
+def _snapshot(root):
+    """Map every path under *root* (symlinks not followed) to its content/target."""
+    snap = {}
+    for p in sorted(Path(root).rglob("*")):
+        rel = p.relative_to(root)
+        if p.is_symlink():
+            snap[rel] = ("link", str(p.readlink()))
+        elif p.is_file():
+            snap[rel] = ("file", p.read_bytes())
+        else:
+            snap[rel] = ("dir", None)
+    return snap
+
+
 class TestDryRun:
     def test_lists_pragma_module_only(self, consumer, capsys):
         assert main(["--root", str(consumer), "--dry-run"]) == 0
@@ -64,26 +86,58 @@ class TestExitCodes:
         assert main(["--help"]) == 0
 
     def test_compile_failure_is_1_and_cleans_up(self, tmp_path, capsys):
-        if not _has_c_compiler():
-            pytest.skip("no C compiler available")
-        pkg = tmp_path / "pkg"
-        pkg.mkdir()
-        (pkg / "__init__.py").write_text("")
-        (pkg / "bad.py").write_text("# cython: augmented_pure_python=True\ndef f(:\n    return 1\n")
+        pkg = _bad_pkg(tmp_path)
+        before = _snapshot(tmp_path)
         assert main(["--root", str(tmp_path)]) == 1
-        assert not list(pkg.glob("bad.*.so")) and not (pkg / "bad.c").exists()
+        # The build really ran and failed (not a vacuous "nothing happened")...
+        assert "error:" in capsys.readouterr().err
+        # ...and the source tree is byte-for-byte what it was: no .c, .so,
+        # temp files or any other leftovers anywhere under the root.
+        assert _snapshot(tmp_path) == before
+        assert not list(pkg.glob("bad.*.so"))
 
     def test_preexisting_files_survive_failure(self, tmp_path):
-        if not _has_c_compiler():
-            pytest.skip("no C compiler available")
-        pkg = tmp_path / "pkg"
-        pkg.mkdir()
-        (pkg / "__init__.py").write_text("")
-        (pkg / "bad.py").write_text("# cython: augmented_pure_python=True\ndef f(:\n    return 1\n")
+        pkg = _bad_pkg(tmp_path)
         keep = pkg / "bad.c"
         keep.write_text("/* keep */")
         assert main(["--root", str(tmp_path)]) == 1
         assert keep.read_text() == "/* keep */"
+
+    def test_failed_build_does_not_overwrite_old_artifacts(self, tmp_path):
+        pkg = _bad_pkg(tmp_path)
+        old_so = pkg / f"bad{compiler._ext_suffix()}"
+        old_so.write_bytes(b"old-so")
+        (pkg / "bad.c").write_text("/* old c */")
+        before = _snapshot(tmp_path)
+        assert main(["--root", str(tmp_path)]) == 1
+        assert _snapshot(tmp_path) == before
+        assert old_so.read_bytes() == b"old-so"
+
+    def test_keyboard_interrupt_leaves_tree_untouched(self, consumer, monkeypatch):
+        before = _snapshot(consumer)
+
+        def interrupted(names, build_lib, build_tmp):
+            # Simulate output already produced, then the user hits Ctrl-C.
+            (Path(build_lib) / "partial.so").write_bytes(b"partial")
+            for staged in names:
+                staged.with_suffix(".c").write_text("/* partial */")
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(compiler, "_build", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            compiler.compile_augmented(consumer)
+        assert _snapshot(consumer) == before
+
+    @pytest.mark.parametrize("bad", ["missing", ".."])
+    def test_bad_path_is_usage_error_2(self, consumer, bad):
+        assert main(["--root", str(consumer), "--paths", bad, "--dry-run"]) == 2
+
+    def test_bad_path_alongside_valid_is_still_2(self, consumer, capsys):
+        # One consistent rule: invalid --paths entries are a usage error and
+        # nothing is built or listed.
+        rc = main(["--root", str(consumer), "--paths", "pkg", "--paths", "missing", "--dry-run"])
+        assert rc == 2
+        assert capsys.readouterr().out == ""
 
 
 class TestCompile:
@@ -100,6 +154,101 @@ class TestCompile:
         assert artifact.suffix in {".so", ".pyd"}
         assert (consumer / "pkg" / "example.c").exists()
         assert not list((consumer / "pkg").glob("plain.*.so"))
+
+    def test_cwd_independent(self, consumer, tmp_path_factory, monkeypatch, capsys):
+        if not _has_c_compiler():
+            pytest.skip("no C compiler available")
+        elsewhere = tmp_path_factory.mktemp("elsewhere")
+        monkeypatch.chdir(elsewhere)
+        assert main(["--root", str(consumer)]) == 0
+        artifact = Path(capsys.readouterr().out.strip())
+        assert artifact.parent == consumer / "pkg"
+        assert artifact.is_file()
+        assert list(elsewhere.iterdir()) == []
+
+    def test_symlinked_c_is_replaced_not_written_through(self, consumer):
+        if not _has_c_compiler():
+            pytest.skip("no C compiler available")
+        external = consumer.parent / f"{consumer.name}-external.c"
+        external.write_text("/* external, must survive */")
+        link = consumer / "pkg" / "example.c"
+        link.symlink_to(external)
+        assert main(["--root", str(consumer)]) == 0
+        assert external.read_text() == "/* external, must survive */"
+        assert not link.is_symlink()
+        assert link.read_text() != external.read_text()
+
+    def test_no_leftover_temp_files(self, consumer):
+        if not _has_c_compiler():
+            pytest.skip("no C compiler available")
+        assert main(["--root", str(consumer)]) == 0
+        names = sorted(p.name for p in (consumer / "pkg").iterdir())
+        assert not [n for n in names if n.endswith(".hbtmp")]
+        assert not (consumer / "build").exists()
+
+    def test_package_init_compiles_as_package(self, tmp_path, capsys):
+        if not _has_c_compiler():
+            pytest.skip("no C compiler available")
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        shutil.copy(AUGMENTED / "example.py", pkg / "__init__.py")
+        assert main(["--root", str(tmp_path)]) == 0
+        artifact = Path(capsys.readouterr().out.strip())
+        assert artifact == pkg / f"__init__{compiler._ext_suffix()}"
+        assert artifact.is_file()
+
+
+class TestDiscoveryRules:
+    def test_explicit_skip_dir_path_is_skipped(self, consumer):
+        variant = consumer / "pkg" / "__pure_python__"
+        variant.mkdir()
+        shutil.copy(AUGMENTED / "example.py", variant / "mod.py")
+        assert compiler.compile_augmented(consumer, ["pkg/__pure_python__"], dry_run=True) == []
+
+    def test_explicit_dot_dir_path_is_skipped(self, consumer):
+        hidden = consumer / ".worktrees"
+        hidden.mkdir()
+        shutil.copy(AUGMENTED / "example.py", hidden / "mod.py")
+        assert compiler.compile_augmented(consumer, [".worktrees"], dry_run=True) == []
+
+    def test_bad_identifier_path_does_not_block_valid_targets(self, consumer):
+        bad = consumer / "my-src"
+        bad.mkdir()
+        shutil.copy(AUGMENTED / "example.py", bad / "mod.py")
+        found = compiler.compile_augmented(consumer, ["my-src", "pkg"], dry_run=True)
+        assert found == [consumer / "pkg" / "example.py"]
+
+    def test_paths_default_to_root(self, consumer):
+        assert compiler.compile_augmented(consumer, dry_run=True) == [
+            consumer / "pkg" / "example.py"
+        ]
+
+    def test_path_outside_root_rejected(self, consumer):
+        with pytest.raises(ValueError, match="outside"):
+            compiler.compile_augmented(consumer, ["../elsewhere"], dry_run=True)
+
+
+class TestModuleNaming:
+    def test_package_init_is_package_name(self, tmp_path):
+        assert compiler._module_name(tmp_path / "pkg" / "__init__.py", tmp_path) == "pkg"
+        assert compiler._module_name(tmp_path / "a" / "b" / "__init__.py", tmp_path) == "a.b"
+
+    def test_top_level_init_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="__init__"):
+            compiler._module_name(tmp_path / "__init__.py", tmp_path)
+
+
+class TestFindArtifact:
+    def test_exact_ext_suffix_only(self, tmp_path):
+        py = tmp_path / "mod.py"
+        py.write_text("")
+        # Extensions from other ABIs/platforms (sorting before or after ours).
+        for other in ("mod.cpython-27mu-x86_64-linux-gnu.so", "mod.zzz-other-abi.so", "mod.pyd"):
+            (tmp_path / other).write_bytes(b"x")
+        assert compiler._find_artifact(py) is None
+        ours = tmp_path / f"mod{compiler._ext_suffix()}"
+        ours.write_bytes(b"x")
+        assert compiler._find_artifact(py) == ours
 
 
 class TestEnvVarIgnored:
@@ -119,6 +268,7 @@ class TestHookReexports:
             "_module_name",
             "_default_scan_paths",
             "_find_artifact",
+            "is_augmented",
             "AugmentedCythonBuildHook",
             "hatch_register_build_hook",
         ],

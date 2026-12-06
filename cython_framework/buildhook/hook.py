@@ -29,6 +29,7 @@ from cython_framework.buildhook.compiler import (
     compilation_enabled,
     compile_targets,
     discover_augmented,
+    is_augmented,
 )
 
 __all__ = [
@@ -43,6 +44,7 @@ __all__ = [
     "compilation_enabled",
     "discover_augmented",
     "hatch_register_build_hook",
+    "is_augmented",
 ]
 
 
@@ -67,11 +69,11 @@ class AugmentedCythonBuildHook(BuildHookInterface):
             # no C compiler is required.
             return
 
-        root = Path(self.root)
+        root = Path(self.root).resolve()
         scan_paths = self.config.get("paths") or _default_scan_paths(self.build_config)
         targets: list[Path] = []
         for rel in scan_paths:
-            targets.extend(discover_augmented(root / rel))
+            targets.extend(discover_augmented((root / rel).resolve(), root))
         seen: set[Path] = set()
         targets = [t for t in targets if not (t in seen or seen.add(t))]
         if not targets:
