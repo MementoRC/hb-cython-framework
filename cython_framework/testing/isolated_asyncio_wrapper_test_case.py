@@ -3,7 +3,7 @@ import functools
 import unittest
 from asyncio import Task
 from collections.abc import Awaitable, Callable, Coroutine, Set
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 T = TypeVar("T")
 
@@ -207,9 +207,8 @@ class LocalClassEventLoopWrapperTestCase(unittest.TestCase):
         :return: The result of the coroutine.
         :rtype: Any
         """
-        return self.local_event_loop.run_until_complete(
-            asyncio.wait_for(coroutine, timeout=timeout)
-        )
+        loop = cast(asyncio.AbstractEventLoop, self.local_event_loop)
+        return loop.run_until_complete(asyncio.wait_for(coroutine, timeout=timeout))
 
 
 class LocalTestEventLoopWrapperTestCase(unittest.TestCase):
@@ -276,6 +275,5 @@ class LocalTestEventLoopWrapperTestCase(unittest.TestCase):
         :return: The result of the coroutine.
         :rtype: Any
         """
-        return self.local_event_loop.run_until_complete(
-            asyncio.wait_for(coroutine, timeout=timeout)
-        )
+        loop = cast(asyncio.AbstractEventLoop, self.local_event_loop)
+        return loop.run_until_complete(asyncio.wait_for(coroutine, timeout=timeout))

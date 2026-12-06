@@ -18,10 +18,12 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from cython_framework.buildhook.variant_builder import VariantBuildError, build_variants
 from cython_framework.testing.cython_test_case import (
+    BenchmarkResult,
     BenchmarkTestCase,
     CythonModuleLoader,
     CythonModuleType,
@@ -56,7 +58,7 @@ def _load_all_variants(module_path: str, module_name: str) -> dict[CythonModuleT
     return {variant: loader.load_module(variant) for variant in _VARIANT_ORDER}
 
 
-def _print_table(results: dict[CythonModuleType, object]) -> None:
+def _print_table(results: Mapping[CythonModuleType, BenchmarkResult]) -> None:
     header = f"{'Variant':<28}{'Runs':>10}{'Total (s)':>12}{'Avg (ms)':>12}"
     print(header)
     print("-" * len(header))
