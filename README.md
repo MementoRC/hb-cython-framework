@@ -60,12 +60,21 @@ hb-cython-compile --root /path/to/consumer [--paths pkg_dir]... [--dry-run] [--v
 - **Pure-Python fallback**: the `.py` sources are never modified, so without the
   compiled artifacts (or if you do not run the tool) the modules import and run as
   plain Python.
-- **Install from the local conda package** (no PyPI or git):
+- **Publish** to the shared Hummingbot local channel (writes to
+  `~/PycharmProjects/Hummingbot/conda-channel`):
 
 ```bash
-pixi run -e release build-conda   # writes output/noarch/hb-cython-framework-*.conda
-conda install -c ./output hb-cython-framework   # or: pixi add --channel ./output hb-cython-framework
+pixi run -e release publish-local
 ```
+
+- **Install as a global tool**:
+
+```bash
+pixi global install -c file:///home/memento/PycharmProjects/Hummingbot/conda-channel -c conda-forge hb-cython-framework
+```
+
+- **Or in a consumer**: add the channel `file:///home/memento/PycharmProjects/Hummingbot/conda-channel`
+  to a dedicated tool feature/env (not the default env), pinned `hb-cython-framework ==0.1.0`.
 
 ## Development
 

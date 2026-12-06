@@ -103,6 +103,8 @@ rattler-build = "*"
 
 [tool.pixi.feature.release.tasks]
 build-conda = "rattler-build build --recipe recipe/ --output-dir output/"
+# Publishes to the shared Hummingbot local conda channel (../conda-channel from the repo root).
+publish-local = "rattler-build build --recipe recipe/ --output-dir ../conda-channel"
 
 [tool.pixi.environments]
 default = { features = ["dev"], solve-group = "default" }
