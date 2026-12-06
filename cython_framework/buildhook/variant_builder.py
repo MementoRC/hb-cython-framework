@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import platform
 import shutil
-import subprocess
+
+# Justification: fixed argv lists, no shell, only used to invoke cython/setuptools.
+import subprocess  # nosec B404
 import sys
 import tempfile
 from collections.abc import Iterable
@@ -97,7 +99,8 @@ def _compile_to_so(source_py: Path, dest_dir: Path, module_name: str) -> Path:
         # e.g. Windows without symlink privilege: degrade to a plain copy.
         shutil.copy2(dest_py, pyx_path)
 
-    result = subprocess.run(
+    # Justification: sys.executable (absolute) plus list args, no shell.
+    result = subprocess.run(  # nosec B603
         [sys.executable, "-m", "cython", "--3str", str(pyx_path)],
         capture_output=True,
         text=True,
@@ -135,7 +138,8 @@ setup(
 )
 """)
 
-    result = subprocess.run(
+    # Justification: sys.executable plus the setup script this function just generated.
+    result = subprocess.run(  # nosec B603
         [sys.executable, str(setup_py)],
         capture_output=True,
         text=True,
