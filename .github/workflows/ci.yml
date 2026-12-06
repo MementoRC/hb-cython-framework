@@ -49,6 +49,25 @@ jobs:
       fail-on-sast: false
     secrets: inherit
 
+  # ci-framework v4.2.0 has no bandit / custom-pixi-task input, so bandit runs
+  # as its own job. Any finding fails it (no --exit-zero); config is in
+  # [tool.bandit] in pyproject.toml.
+  bandit:
+    name: "Bandit"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+        with:
+          environments: ci
+          cache: false
+      - name: Run bandit
+        run: pixi run -e ci security
+
   branch-policy:
     name: "Branch Policy"
     runs-on: ubuntu-latest
@@ -64,12 +83,16 @@ jobs:
   ci-success:
     name: "CI Success"
     runs-on: ubuntu-latest
-    needs: [checks]
+    needs: [checks, bandit]
     if: always()
     steps:
       - name: Check CI status
         run: |
           if [ "${{ needs.checks.result }}" != "success" ]; then
             echo "CI failed with result: ${{ needs.checks.result }}"
+            exit 1
+          fi
+          if [ "${{ needs.bandit.result }}" != "success" ]; then
+            echo "Bandit failed with result: ${{ needs.bandit.result }}"
             exit 1
           fi
