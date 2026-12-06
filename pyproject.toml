@@ -6,12 +6,17 @@ requires-python = ">=3.10"
 license = {text = "Apache-2.0"}
 dependencies = [
     "cython>=3.2.4",
+    "numpy>=2.2.6",
+    "setuptools>=64",
 ]
 
 [project.optional-dependencies]
 testing = [
     "pytest>=9.0.3",
 ]
+
+[project.scripts]
+hb-cython-compile = "cython_framework.compile_cli:main"
 
 [project.entry-points.hatch]
 augmented-cython = "cython_framework.buildhook.hook"
@@ -44,6 +49,7 @@ python = ">=3.10,<3.13"
 cython = ">=3"
 numpy = ">=1.20.0"
 hatch-cython = ">=0.5.0"
+setuptools = ">=64"
 
 [tool.pixi.feature.dev.dependencies]
 pytest = ">=7.4.0"
@@ -92,8 +98,15 @@ python = "3.11.*"
 [tool.pixi.feature.py312.dependencies]
 python = "3.12.*"
 
+[tool.pixi.feature.release.dependencies]
+rattler-build = "*"
+
+[tool.pixi.feature.release.tasks]
+build-conda = "rattler-build build --recipe recipe/ --output-dir output/"
+
 [tool.pixi.environments]
 default = { features = ["dev"], solve-group = "default" }
+release = { features = ["release"], no-default-feature = true }
 ci = { features = ["ci", "dev"], solve-group = "default" }
 quality-extended = { features = ["quality-extended"], solve-group = "default" }
 quality-ci = { features = ["quality-ci"], solve-group = "default" }
@@ -125,6 +138,7 @@ annotate = "python -m cython_framework.analysis.annotate"
 classify = "python -m cython_framework.analysis.classifier"
 benchmark = "python -m cython_framework.benchmark_cli"
 scaffold = "python -m cython_framework.scaffold_cli"
+compile-augmented = "python -m cython_framework.compile_cli"
 correlate = "python -m cython_framework.analysis.correlator"
 generate-tests = "python -m cython_framework.validation.generator"
 baseline-capture = "python -m cython_framework.validation.baseline"

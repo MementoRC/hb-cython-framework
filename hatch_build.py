@@ -3,7 +3,7 @@
 Lets a repository enable the hook by path
 (``[tool.hatch.build.targets.wheel.hooks.custom] path = "hatch_build.py"``)
 before it consumes hb-cython-framework as a registered plugin. The real logic
-lives in :mod:`cython_framework.build.hook`; this module only re-exports the hook
+lives in :mod:`cython_framework.buildhook.hook`; this module only re-exports the hook
 class so hatchling's custom-hook loader discovers it.
 """
 import os

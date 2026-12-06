@@ -35,6 +35,38 @@ class TestMyModule(CythonTestCase):
         self.assertEqual(result, expected)
 ```
 
+## Using as an external compile tool
+
+Other hb-* packages can run this repo as a standalone tool to compile their
+augmented pure-Python modules, with no build-time dependency or import on the
+consumer side.
+
+```bash
+hb-cython-compile --root /path/to/consumer [--paths pkg_dir]... [--dry-run] [--verbose]
+# or: python -m cython_framework.compile_cli ...
+# or, from this repo: pixi run compile-augmented --root /path/to/consumer
+```
+
+- **Inputs**: every `.py` under `--root` (or the `--paths` given, relative to the root)
+  whose header carries the pragma `# cython: augmented_pure_python=True`. Files without
+  it, `__pure_python__`/`__pure_cython__` variants, dot-directories and paths that are
+  not importable module names are skipped.
+- **Outputs**: `.so` (`.pyd` on Windows) and `.c` files written next to each source.
+  Artifact paths are printed one per line. `--dry-run` instead lists the source
+  modules that would be compiled. Exit codes: 0 success, 1 compile failure (partial
+  artifacts from that run are removed), 2 usage error.
+- **Env var**: the CLI ignores `HB_COMPILE_AUGMENTED`; running it is the opt-in. The
+  variable only gates the hatch build hook (default OFF).
+- **Pure-Python fallback**: the `.py` sources are never modified, so without the
+  compiled artifacts (or if you do not run the tool) the modules import and run as
+  plain Python.
+- **Install from the local conda package** (no PyPI or git):
+
+```bash
+pixi run -e release build-conda   # writes output/noarch/hb-cython-framework-*.conda
+conda install -c ./output hb-cython-framework   # or: pixi add --channel ./output hb-cython-framework
+```
+
 ## Development
 
 ```bash

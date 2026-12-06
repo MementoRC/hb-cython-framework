@@ -1,0 +1,41 @@
+schema_version: 1
+
+context:
+  # Hard-coded; keep in sync with cython_framework/__about__.py.
+  version: 0.1.0
+
+package:
+  name: hb-cython-framework
+  version: ${{ version }}
+
+source:
+  path: ..
+
+build:
+  number: 0
+  noarch: python
+  script: python -m pip install . --no-deps --no-build-isolation -vv
+
+requirements:
+  host:
+    - python >=3.10
+    - pip
+    - hatchling >=1.29.0
+  run:
+    - python >=3.10
+    - cython >=3.2.4
+    - numpy >=2.2.6
+    - setuptools >=64
+    - c-compiler
+
+tests:
+  - python:
+      imports:
+        - cython_framework.compile_cli
+  - script:
+      - hb-cython-compile --help
+
+about:
+  homepage: https://github.com/Claire-s-Monster/hb-cython-framework
+  summary: Augmented Pure Python testing and build tooling for hummingbot sub-packages
+  license: Apache-2.0
