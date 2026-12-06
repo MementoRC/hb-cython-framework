@@ -10,15 +10,20 @@ import shutil
 
 # Justification: fixed argv list, no shell, only used to invoke git.
 import subprocess  # nosec B404
+import sys
 from pathlib import Path
 
 PRAGMA = "# cython: augmented_pure_python=True"
 
 
+class GitNotFoundError(RuntimeError):
+    """Raised when the git executable cannot be resolved on PATH."""
+
+
 def get_staged_py_files() -> list[Path]:
     git_path = shutil.which("git")
     if git_path is None:
-        return []
+        raise GitNotFoundError("git executable not found on PATH")
     # Justification: resolved absolute git path, list args, no shell.
     result = subprocess.run(  # nosec B603
         [git_path, "diff", "--cached", "--name-only", "--diff-filter=ACM"],
@@ -41,8 +46,13 @@ def is_augmented(path: Path) -> bool:
     return False
 
 
-def main():
-    for py_file in get_staged_py_files():
+def main() -> int:
+    try:
+        staged = get_staged_py_files()
+    except GitNotFoundError as exc:
+        print(f"link-augmented-pyx: error: {exc}; cannot manage .pyx links", file=sys.stderr)
+        return 1
+    for py_file in staged:
         pyx_file = py_file.with_suffix(".pyx")
         if is_augmented(py_file):
             if not pyx_file.is_symlink():
@@ -52,7 +62,8 @@ def main():
             if pyx_file.is_symlink() and pyx_file.resolve().name == py_file.name:
                 pyx_file.unlink()
                 print(f"  Removed stale symlink: {pyx_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
