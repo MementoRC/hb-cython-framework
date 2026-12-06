@@ -12,7 +12,9 @@ import argparse
 import dataclasses
 import json
 import shutil
-import subprocess
+
+# Justification: fixed argv list, no shell, only used to invoke gh.
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -202,14 +204,16 @@ def create_github_issue(
         print(f"  Body:\n{body}")
         return None
 
-    if shutil.which("gh") is None:
+    gh_path = shutil.which("gh")
+    if gh_path is None:
         raise RuntimeError(
             "GitHub CLI ('gh') not found. "
             "Install it from https://cli.github.com/ and authenticate with 'gh auth login'."
         )
 
-    result = subprocess.run(  # noqa: S603
-        ["gh", "issue", "create", "--repo", repo, "--title", title, "--body", body],  # noqa: S607
+    # Justification: resolved absolute gh path, list args, no shell.
+    result = subprocess.run(  # nosec B603
+        [gh_path, "issue", "create", "--repo", repo, "--title", title, "--body", body],
         capture_output=True,
         text=True,
         check=True,

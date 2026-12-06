@@ -6,15 +6,22 @@ Creates relative .pyx symlinks so Cython build discovers them.
 Removes stale .pyx symlinks pointing to non-augmented .py files.
 """
 
-import subprocess
+import shutil
+
+# Justification: fixed argv list, no shell, only used to invoke git.
+import subprocess  # nosec B404
 from pathlib import Path
 
 PRAGMA = "# cython: augmented_pure_python=True"
 
 
 def get_staged_py_files() -> list[Path]:
-    result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"],
+    git_path = shutil.which("git")
+    if git_path is None:
+        return []
+    # Justification: resolved absolute git path, list args, no shell.
+    result = subprocess.run(  # nosec B603
+        [git_path, "diff", "--cached", "--name-only", "--diff-filter=ACM"],
         capture_output=True,
         text=True,
     )

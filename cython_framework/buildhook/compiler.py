@@ -218,7 +218,7 @@ def _build(names: Mapping[Path, str], build_lib: Path, build_tmp: Path) -> None:
         "language_level": "3str",
         "binding": True,
     }
-    macros = [("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")]
+    macros: list[tuple[str, str | None]] = [("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")]
     include_dirs = [numpy.get_include()]
     extra_compile_args = ["-O2"] if sys.platform in ("linux", "darwin") else []
 
