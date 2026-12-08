@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   checks:
-    uses: Claire-s-Monster/ci-framework/.github/workflows/reusable-ci.yml@v4.2.0
+    uses: Claire-s-Monster/ci-framework/.github/workflows/reusable-ci.yml@f89349048c65561635b692fb3c3bbb547a95a62f # v5.4.0
     permissions:
       contents: write
       id-token: write
@@ -49,7 +49,7 @@ jobs:
       fail-on-sast: false
     secrets: inherit
 
-  # ci-framework v4.2.0 has no bandit / custom-pixi-task input, so bandit runs
+  # ci-framework v5.4.0 has no bandit / custom-pixi-task input, so bandit runs
   # as its own job. Any finding fails it (no --exit-zero); config is in
   # [tool.bandit] in pyproject.toml.
   bandit:
