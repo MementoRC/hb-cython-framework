@@ -77,7 +77,7 @@ pixi global install -c "file://$CHANNEL" -c conda-forge hb-cython-framework
 ```
 
 - **Or in a consumer**: add the channel `file://<absolute path to conda-channel>`
-  to a dedicated tool feature/env (not the default env), pinned `hb-cython-framework ==0.1.0`.
+  to a dedicated tool feature/env (not the default env), pinned `hb-cython-framework ==0.1.1`.
 
 ## Development
 
